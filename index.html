@@ -1,31 +1,321 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>THE ESTATE – FINAL BOSS (GH Pages)</title>
+<style>
+body { margin:0; overflow:hidden; background:black; }
+#ui {
+position:absolute;
+top:10px;
+left:10px;
+color:white;
+font-family:monospace;
+z-index:10;
+}
+#minimap {
+position:absolute;
+top:10px;
+right:10px;
+width:200px;
+height:200px;
+background:rgba(0,0,0,0.6);
+border:1px solid red;
+z-index:10;
+}
+</style>
+</head>
+<body>
+
+<div id="ui">
+Sanity: <span id="sanity">100</span><br>
+Battery: <span id="battery">100</span><br>
+Stamina: <span id="stamina">100</span><br>
+Chapter: <span id="chapter">1</span><br>
+Click the game to begin
+</div>
+
+<canvas id="minimap"></canvas>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/examples/js/controls/PointerLockControls.js"></script>
+
+<script>
+
+// ================= CORE =================
+
+let scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000, 0.03);
+
+let camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+let renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+let controls = new THREE.PointerLockControls(camera, renderer.domElement);
+scene.add(controls.getObject());
+
+renderer.domElement.tabIndex = 1;
+renderer.domElement.style.outline = "none";
+
+let clock = new THREE.Clock();
+
+// ================= PLAYER =================
+
+let player = {
+sanity:100,
+battery:100,
+stamina:100,
+inventory:[],
+chapter:1,
+noiseLevel:0
+};
+
+// ================= START SYSTEM =================
+
 let gameStarted = false;
+let audioContext;
+let analyser;
 
-async function startGame(){
-    if(gameStarted) return;
-    gameStarted = true;
+renderer.domElement.addEventListener("click", async () => {
+if(gameStarted) return;
+gameStarted = true;
 
-    document.getElementById("fade").style.display = "none";
+controls.lock();
 
-    // Small delay makes PointerLock reliable on GitHub Pages
-    setTimeout(()=>{
-        controls.lock();
-    }, 100);
+try{
+let stream = await navigator.mediaDevices.getUserMedia({audio:true});
+audioContext = new (window.AudioContext||window.webkitAudioContext)();
+let mic = audioContext.createMediaStreamSource(stream);
+analyser = audioContext.createAnalyser();
+mic.connect(analyser);
+await audioContext.resume();
+}catch(e){
+console.log("Mic blocked or unavailable.");
+}
+});
 
-    // Initialize mic safely
-    try{
-        let stream = await navigator.mediaDevices.getUserMedia({audio:true});
-        audioContext = new (window.AudioContext||window.webkitAudioContext)();
-        let mic = audioContext.createMediaStreamSource(stream);
-        analyser = audioContext.createAnalyser();
-        mic.connect(analyser);
-        audioContext.resume();
-    }catch(e){
-        console.log("Mic not allowed or blocked.");
-    }
+// ================= LIGHTING =================
+
+let ambient = new THREE.AmbientLight(0x111111);
+scene.add(ambient);
+
+let flashlight = new THREE.SpotLight(0xffffff,4,40,Math.PI/8,0.5);
+flashlight.castShadow=true;
+camera.add(flashlight);
+flashlight.target.position.set(0,0,-1);
+camera.add(flashlight.target);
+scene.add(camera);
+
+// ================= FLOOR =================
+
+let floor = new THREE.Mesh(
+new THREE.PlaneGeometry(400,400),
+new THREE.MeshStandardMaterial({color:0x222222})
+);
+floor.rotation.x=-Math.PI/2;
+floor.receiveShadow=true;
+scene.add(floor);
+
+// ================= GRID =================
+
+const GRID_SIZE = 25;
+let grid=[];
+
+for(let x=0;x<GRID_SIZE;x++){
+grid[x]=[];
+for(let z=0;z<GRID_SIZE;z++){
+grid[x][z]=0;
+}
 }
 
-// PRESS ANY KEY
-document.addEventListener("keydown", startGame);
+// Random walls
+for(let i=0;i<120;i++){
+let x=Math.floor(Math.random()*GRID_SIZE);
+let z=Math.floor(Math.random()*GRID_SIZE);
+grid[x][z]=1;
 
-// Also allow click fallback
-document.addEventListener("click", startGame);
+let wall=new THREE.Mesh(
+new THREE.BoxGeometry(8,6,8),
+new THREE.MeshStandardMaterial({color:0x111111})
+);
+wall.position.set(x*16-200,3,z*16-200);
+wall.castShadow=true;
+scene.add(wall);
+}
+
+// ================= A* PATHFINDING =================
+
+function getNeighbors(node){
+let dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+let result=[];
+dirs.forEach(d=>{
+let nx=node.x+d[0];
+let nz=node.z+d[1];
+if(nx>=0&&nz>=0&&nx<GRID_SIZE&&nz<GRID_SIZE){
+if(grid[nx][nz]===0) result.push({x:nx,z:nz});
+}
+});
+return result;
+}
+
+function findPath(start,end){
+let open=[start];
+let cameFrom={};
+let visited=new Set();
+visited.add(start.x+","+start.z);
+
+while(open.length){
+let current=open.shift();
+if(current.x===end.x&&current.z===end.z){
+let path=[];
+while(current){
+path.push(current);
+current=cameFrom[current.x+","+current.z];
+}
+return path.reverse();
+}
+getNeighbors(current).forEach(n=>{
+let key=n.x+","+n.z;
+if(!visited.has(key)){
+visited.add(key);
+cameFrom[key]=current;
+open.push(n);
+}
+});
+}
+return [];
+}
+
+// ================= MONSTER =================
+
+let monster=new THREE.Mesh(
+new THREE.CylinderGeometry(2,3,6,32),
+new THREE.MeshStandardMaterial({color:0xaa0000})
+);
+monster.position.set(0,3,0);
+monster.castShadow=true;
+scene.add(monster);
+
+let path=[];
+let lastPathTime=0;
+
+// ================= AI =================
+
+function updateAI(delta){
+
+let playerPos=controls.getObject().position;
+
+let start={
+x:Math.floor((monster.position.x+200)/16),
+z:Math.floor((monster.position.z+200)/16)
+};
+
+let end={
+x:Math.floor((playerPos.x+200)/16),
+z:Math.floor((playerPos.z+200)/16)
+};
+
+if(performance.now()-lastPathTime>500){
+path=findPath(start,end);
+lastPathTime=performance.now();
+}
+
+if(path.length>1){
+let target=path[1];
+let targetX=target.x*16-200;
+let targetZ=target.z*16-200;
+
+monster.position.x+= (targetX-monster.position.x)*0.05;
+monster.position.z+= (targetZ-monster.position.z)*0.05;
+}
+
+if(monster.position.distanceTo(playerPos)<15){
+player.sanity-=0.3;
+}
+}
+
+// ================= SANITY EFFECTS =================
+
+function sanityEffects(){
+if(player.sanity<60){
+camera.rotation.z=Math.sin(Date.now()*0.004)*0.02;
+}
+if(player.sanity<25 && Math.random()<0.03){
+let hallucination=new THREE.Mesh(
+new THREE.SphereGeometry(1),
+new THREE.MeshStandardMaterial({color:0xffffff})
+);
+hallucination.position.set(
+Math.random()*200-100,
+2,
+Math.random()*200-100
+);
+scene.add(hallucination);
+setTimeout(()=>scene.remove(hallucination),500);
+}
+}
+
+// ================= MIC =================
+
+function checkMic(){
+if(!analyser) return;
+let data=new Uint8Array(analyser.frequencyBinCount);
+analyser.getByteFrequencyData(data);
+let volume=data.reduce((a,b)=>a+b)/data.length;
+if(volume>40) player.noiseLevel+=2;
+}
+
+// ================= MINIMAP =================
+
+let mini=document.getElementById("minimap");
+let mctx=mini.getContext("2d");
+
+function drawMinimap(){
+mctx.fillStyle="black";
+mctx.fillRect(0,0,200,200);
+
+mctx.fillStyle="red";
+mctx.fillRect((monster.position.x+200)/4,(monster.position.z+200)/4,6,6);
+
+let p=controls.getObject().position;
+mctx.fillStyle="white";
+mctx.fillRect((p.x+200)/4,(p.z+200)/4,6,6);
+}
+
+// ================= INPUT =================
+
+document.addEventListener("keydown",e=>{
+if(e.key==="Shift"){
+player.stamina-=5;
+player.noiseLevel+=2;
+}
+if(e.key==="f") flashlight.visible=!flashlight.visible;
+});
+
+// ================= LOOP =================
+
+function animate(){
+requestAnimationFrame(animate);
+let delta=clock.getDelta();
+
+updateAI(delta);
+sanityEffects();
+checkMic();
+drawMinimap();
+
+player.noiseLevel*=0.9;
+
+document.getElementById("sanity").innerText=Math.floor(player.sanity);
+document.getElementById("battery").innerText=Math.floor(player.battery);
+document.getElementById("stamina").innerText=Math.floor(player.stamina);
+document.getElementById("chapter").innerText=player.chapter;
+
+renderer.render(scene,camera);
+}
+animate();
+
+</script>
+</body>
+</html>
